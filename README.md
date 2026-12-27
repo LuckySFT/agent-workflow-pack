@@ -24,6 +24,14 @@ agent 會先檢查環境、預演給你看要改哪些檔，你同意後才會�
 | `~/.claude/skills/` | `project-init`、`startup`、`shutdown`、`writing-for-agents` |
 | `~/.codex/AGENTS.md` | 指路段落：讓 Codex 讀上面同一份規則與 skill（有選才裝） |
 
+以下三組是可選的，安裝時 agent 會問你要不要裝：
+
+| 組別 | 位置 | 內容 |
+|---|---|---|
+| rules | `~/.claude/rules/` | `code-review`（Critical／Major／Minor 分級）、`debugging`（先找根因再修）、`documentation`（何時該留文件） |
+| 子 agent | `~/.claude/agents/`、`~/.claude/rules/subagents.md` | `scout`（Haiku 搜尋）、`reviewer`（Sonnet 審查）、`web-reader`（Haiku 讀網頁），以及何時派哪個、用哪個模型的規則。會連 rules 一起裝 |
+| 通用 skill | `~/.claude/skills/` | `ps1-authoring`（5.1／7 都能跑的 .ps1）、`big5-edit`（Big5 舊檔安全編輯） |
+
 `writing-for-agents` 來自 [mattpocock/skills](https://github.com/mattpocock/skills)，MIT 授權，未修改，授權條款見該目錄的 `LICENSE`。
 
 ## 移除
@@ -37,4 +45,4 @@ powershell -NoProfile -ExecutionPolicy Bypass -File install.ps1 -Uninstall
 ## 裝完之後
 
 規則和 skill 是你的了，可以自己改。之後有新的做法會用 prompt 分享，請你的 agent 照著調整，不需要重裝。
-注意：重跑安裝會把你改過的 skill 與規則區塊蓋回原版（原本的會備份到 `~/.claude/backups/`）。
+注意：重跑安裝會把你改過的 skill、rule、agent 與規則區塊蓋回原版（原本的會備份到 `~/.claude/backups/`）。

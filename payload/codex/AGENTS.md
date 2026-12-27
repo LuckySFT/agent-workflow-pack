@@ -4,6 +4,7 @@
 
 ## 每個 session 開始前先讀
 - `~/.claude/CLAUDE.md`（Windows：`%USERPROFILE%\.claude\CLAUDE.md`）：全域規則
+- `~/.claude/rules/` 底下的每個 `.md`（有這個資料夾才讀）：審查、除錯、文件等規則
 
 正本與本段衝突時以正本為準。
 
@@ -17,6 +18,8 @@
 | 收工、下班、先到這裡、記錄一下進度 | `shutdown` |
 | 初始化專案、開新專案、補建 AGENTS.md | `project-init` |
 | 要寫或改 skill、AGENTS.md、CLAUDE.md | `writing-for-agents` |
+| 要寫或改 `.ps1` | `ps1-authoring`（有安裝才有） |
+| 要改 Big5 舊檔（`.pas`／`.dfm`／`.sql`）、檔案變亂碼 | `big5-edit`（有安裝才有） |
 
 ## Claude Code 專屬的部分怎麼辦
 正本是寫給 Claude Code 的，裡面有你沒有的東西：

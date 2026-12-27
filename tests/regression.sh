@@ -3,12 +3,16 @@
 # 每列 PASS/FAIL；7.4 為已知例外（原檔尾沒換行，移除後多一個換行）。
 PS=$1; B=$2; R="$(cd "$(dirname "$0")/.." && pwd)/install.ps1"
 mkdir -p "$B"
-run(){ $PS -NoProfile -ExecutionPolicy Bypass -File "$R" "$@" > "$B/last.txt" 2>&1; echo $?; }
+# 主控台碼頁 950 時輸出是 CP950，grep 中文會恆為 0（「沒有變動」類檢查變成恆真），先統一轉成 UTF-8
+run(){ $PS -NoProfile -ExecutionPolicy Bypass -File "$R" "$@" > "$B/raw.txt" 2>&1; local rc=$?
+  if iconv -f UTF-8 -t UTF-8 "$B/raw.txt" >/dev/null 2>&1; then cp "$B/raw.txt" "$B/last.txt"; else iconv -f CP950 -t UTF-8 "$B/raw.txt" > "$B/last.txt"; fi
+  echo $rc; }
+sanity(){ ok "$(grep -c '^\[新增\]' "$B/last.txt")" "$1" "$2"; }
 tags(){ grep -o '^\[[^]]*\]' "$B/last.txt" | sort | uniq -c | tr '\n' ' '; }
 ok(){ if [ "$1" = "$2" ]; then echo "PASS $3"; else echo "FAIL $3 (got $1 want $2)"; cat "$B/last.txt"; fi; }
 mk(){ mkdir -p "$B/$1/.claude" "$B/$1/.codex"; }
 
-mk e; ok $(run -HomeDir "$B/e" -Codex) 0 "1 empty install"
+mk e; ok $(run -HomeDir "$B/e" -Codex) 0 "1 empty install"; sanity 6 "1 grep sees Chinese tags (4 skills + 2 files)"
 ok $(run -HomeDir "$B/e" -Codex) 0 "1 rerun rc"; ok "$(grep -cE '^\[(新增|附加|更新|取代)\]' "$B/last.txt")" 0 "1 rerun no changes"
 ok $(run -HomeDir "$B/e" -Uninstall) 0 "1 uninstall"; ok "$(ls "$B/e/.claude/skills" | wc -l)" 0 "1 skills gone"
 
@@ -58,3 +62,34 @@ pwsh -NoProfile -Command "\$fs=[IO.File]::Open('$F','Open','Read','ReadWrite'); 
 ok $(run -HomeDir "$B/lk" -Uninstall) 1 "14 locked uninstall fails"; ok "$(ls "$B/lk/.claude/skills/writing-for-agents" | wc -l)" 5 "14 locked skill dir intact"
 wait $LP; ok $(run -HomeDir "$B/lk" -Uninstall) 0 "14 uninstall after unlock"; ok "$(ls "$B/lk/.claude/skills" | wc -l)" 0 "14 all skills gone"
 ok $(CODEX_HOME="$USERPROFILE\.codex" CLAUDE_CONFIG_DIR="$USERPROFILE\.claude" run -DryRun -Codex) 0 "15 env vars pointing at defaults allowed"
+
+# ---- v0.2 可選元件 ----
+n(){ ls "$1" 2>/dev/null | wc -l; }
+mk df; ok $(run -HomeDir "$B/df") 0 "16 default install"; ok "$(n "$B/df/.claude/rules")$(n "$B/df/.claude/agents")" 00 "16 default has no rules/agents"
+
+mk al; ok $(run -HomeDir "$B/al" -All -Codex) 0 "17 -All install"
+ok "$(n "$B/al/.claude/skills") $(n "$B/al/.claude/rules") $(n "$B/al/.claude/agents")" "6 4 3" "17 counts skills/rules/agents"
+ok $(run -HomeDir "$B/al" -All -Codex) 0 "17 rerun rc"; ok "$(grep -cE '^\[(新增|附加|更新|取代)\]' "$B/last.txt")" 0 "17 rerun no changes"
+ok $(run -HomeDir "$B/al" -Uninstall) 0 "17 uninstall"; ok "$(n "$B/al/.claude/skills") $(n "$B/al/.claude/rules") $(n "$B/al/.claude/agents")" "0 0 0" "17 all gone"
+
+mk ag; ok $(run -HomeDir "$B/ag" -Agents) 0 "18 -Agents install"; ok "$(grep -c '^\[說明\]' "$B/last.txt")" 1 "18 implies-rules note"
+ok "$(n "$B/ag/.claude/skills") $(n "$B/ag/.claude/rules") $(n "$B/ag/.claude/agents")" "4 4 3" "18 rules implied, no extra skills"
+
+mk ru; mkdir -p "$B/ru/.claude/rules"; echo mine > "$B/ru/.claude/rules/code-review.md"; echo keep > "$B/ru/.claude/rules/my-own.md"
+ok $(run -HomeDir "$B/ru" -Rules) 0 "19 replace own rule"; ok "$(grep -c '^\[取代\] rule code-review.md' "$B/last.txt")" 1 "19 [取代] listed"
+ok "$(cat "$B"/ru/.claude/backups/*/rules/code-review.md)" mine "19 old rule backed up"
+ok $(run -HomeDir "$B/ru" -Uninstall) 0 "19 uninstall"; ok "$(ls "$B/ru/.claude/rules" | tr '\n' ' ')" "my-own.md " "19 only user rule left"
+
+mk fa; mkdir -p "$B/fa/.claude/agents"; echo mine > "$B/fa/.claude/agents/scout.md"
+ok $(run -HomeDir "$B/fa" -Uninstall) 0 "20 uninstall foreign agent"; ok "$(cat "$B/fa/.claude/agents/scout.md")" mine "20 foreign agent kept"
+
+mk ty; mkdir -p "$B/ty/.claude/rules/code-review.md"
+ok $(run -HomeDir "$B/ty" -Rules) 1 "21 dir-vs-file refused"; ok "$(n "$B/ty/.claude/skills")" 0 "21 nothing written"
+
+mk tu; run -HomeDir "$B/tu" >/dev/null; echo mine > "$B/tu/.claude/skills/big5-edit"
+ok $(run -HomeDir "$B/tu" -Uninstall) 0 "22 uninstall with foreign file of other type"; ok "$(ls "$B/tu/.claude/skills" | tr '\n' ' ')" "big5-edit " "22 only foreign file left"
+
+mk pl; echo x > "$B/pl/.claude/rules"
+ok $(run -HomeDir "$B/pl" -Rules) 1 "23 parent-is-file refused"; ok "$(n "$B/pl/.claude/skills")" 0 "23 no half install"
+
+mk sk; ok $(run -HomeDir "$B/sk" -Skills) 0 "24 -Skills only"; ok "$(n "$B/sk/.claude/skills") $(n "$B/sk/.claude/rules") $(n "$B/sk/.claude/agents")" "6 0 0" "24 counts"

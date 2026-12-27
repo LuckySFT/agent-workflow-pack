@@ -1,26 +1,38 @@
 ﻿<#
 .SYNOPSIS
-  安裝／移除跨 agent 工作流（全域 CLAUDE.md 段落、4 個 skill、Codex 指路段落）。
+  安裝／移除跨 agent 工作流（全域 CLAUDE.md 段落、4 個 skill、Codex 指路段落），以及可選的 rules、子 agent、通用 skill。
 .DESCRIPTION
   - 先預檢（編碼、標記、可寫入），任何一項不過就什麼都不寫、離開碼 1。
-  - skill：複製到 <家目錄>\.claude\skills\。已存在且內容不同 → 先備份再取代；相同 → 略過。
+  - skill／rule／agent：複製到 <家目錄>\.claude\ 底下。已存在且內容不同 → 先備份再取代；相同 → 略過。
   - CLAUDE.md／Codex AGENTS.md：原有文字一個字元都不改，只新增或更新標記區塊。
-  - 移除：只刪「內容和本包一致」的 skill（同名但不同的保留），檔案只拿掉標記區塊。
+  - 移除：一律涵蓋所有可選元件，只刪「內容和本包一致」的項目（同名但不同的保留），檔案只拿掉標記區塊。
   - 改動前的檔案備份到 <家目錄>\.claude\backups\agent-workflow-pack-<時間>\。
   - 寫完逐項驗收，不一致即離開碼 1。
 .PARAMETER HomeDir
   家目錄，預設為目前使用者的家目錄。測試時指向假目錄。
 .PARAMETER Codex
   一併寫入 <家目錄>\.codex\AGENTS.md 的指路段落。
+.PARAMETER Rules
+  一併安裝 rules（code-review、debugging、documentation）到 <家目錄>\.claude\rules\。
+.PARAMETER Agents
+  一併安裝子 agent（scout、reviewer、web-reader）與子 agent 使用規則。reviewer 要讀 code-review rule，所以會連 -Rules 一起裝。
+.PARAMETER Skills
+  一併安裝通用 skill（ps1-authoring、big5-edit）。
+.PARAMETER All
+  等於 -Rules -Agents -Skills。
 .PARAMETER DryRun
   只預檢並列出會做的事，不寫入。
 .PARAMETER Uninstall
-  移除標記區塊與本包的 skill（移除前一樣先備份）。
+  移除標記區塊與本包的 skill、rule、agent，不論當初選了哪些組別（移除前一樣先備份）。
 #>
 [CmdletBinding()]
 param(
     [string]$HomeDir = [Environment]::GetFolderPath('UserProfile'),
     [switch]$Codex,
+    [switch]$Rules,
+    [switch]$Agents,
+    [switch]$Skills,
+    [switch]$All,
     [switch]$DryRun,
     [switch]$Uninstall
 )
@@ -39,23 +51,28 @@ function Fail([string]$msg) { Write-Line '失敗' $msg; $script:failed = $true }
 
 # ---------- 檔案與雜湊 ----------
 
-function Get-DirHashes([string]$dir) {
+function Get-FileSha([string]$path) {
+    # 不用 Get-FileHash：從 pwsh 啟動 5.1 時模組路徑被污染，會找不到它
+    $sha = [Security.Cryptography.SHA256]::Create()
+    try { return [BitConverter]::ToString($sha.ComputeHash([IO.File]::ReadAllBytes($path))) }
+    finally { $sha.Dispose() }
+}
+
+# 目錄：相對路徑 → 雜湊；單檔：只有一筆 '.'
+function Get-ItemHashes([string]$path) {
     $map = @{}
-    if (-not (Test-Path -LiteralPath $dir)) { return $map }
-    $base = (Resolve-Path -LiteralPath $dir).Path.TrimEnd('\')
-    Get-ChildItem -LiteralPath $dir -Recurse -File -Force | ForEach-Object {
-        $rel = $_.FullName.Substring($base.Length + 1)
-        # 不用 Get-FileHash：從 pwsh 啟動 5.1 時模組路徑被污染，會找不到它
-        $sha = [Security.Cryptography.SHA256]::Create()
-        try { $map[$rel] = [BitConverter]::ToString($sha.ComputeHash([IO.File]::ReadAllBytes($_.FullName))) }
-        finally { $sha.Dispose() }
+    if (-not (Test-Path -LiteralPath $path)) { return $map }
+    if (Test-Path -LiteralPath $path -PathType Leaf) { $map['.'] = Get-FileSha $path; return $map }
+    $base = (Resolve-Path -LiteralPath $path).Path.TrimEnd('\')
+    Get-ChildItem -LiteralPath $path -Recurse -File -Force | ForEach-Object {
+        $map[$_.FullName.Substring($base.Length + 1)] = Get-FileSha $_.FullName
     }
     return $map
 }
 
-function Test-SameDir([string]$a, [string]$b) {
-    $ha = Get-DirHashes $a
-    $hb = Get-DirHashes $b
+function Test-SameItem([string]$a, [string]$b) {
+    $ha = Get-ItemHashes $a
+    $hb = Get-ItemHashes $b
     if ($ha.Count -ne $hb.Count) { return $false }
     foreach ($k in $ha.Keys) { if ($hb[$k] -ne $ha[$k]) { return $false } }
     return $true
@@ -142,7 +159,9 @@ function Move-ToBackup([string]$path, [string]$relName) {
     $dest = Join-Path $backupDir $relName
     $parent = Split-Path -Parent $dest
     if (-not (Test-Path -LiteralPath $parent)) { New-Item -ItemType Directory -Path $parent -Force | Out-Null }
-    if ([IO.Path]::GetPathRoot($path) -ieq [IO.Path]::GetPathRoot($dest)) {
+    if (Test-Path -LiteralPath $path -PathType Leaf) {
+        [IO.File]::Move($path, $dest)
+    } elseif ([IO.Path]::GetPathRoot($path) -ieq [IO.Path]::GetPathRoot($dest)) {
         # 被鎖住時會丟例外、目錄原封不動，由外層 catch 回報
         [IO.Directory]::Move($path, $dest)
     } else {
@@ -203,8 +222,23 @@ try {
 
     $claudeDir = Join-Path $HomeDir '.claude'
     $backupDir = Join-Path $claudeDir ("backups\agent-workflow-pack-" + (Get-Date -Format 'yyyyMMdd-HHmmss-fff'))
-    $skillNames = @(Get-ChildItem -LiteralPath (Join-Path $payload 'claude\skills') -Directory | ForEach-Object { $_.Name })
     $doCodex = ($Codex -or $Uninstall)
+    if ($All) { $Rules = $true; $Agents = $true; $Skills = $true }
+    $rulesImplied = ($Agents -and -not $Rules -and -not $Uninstall)
+    if ($Agents) { $Rules = $true }
+
+    # 安裝項目：Kind = skill／rule／agent；移除時涵蓋全部可選元件
+    $items = @()
+    function Add-Items([string]$srcRel, [string]$dstRel, [string]$kind) {
+        $srcRoot = Join-Path $payload $srcRel
+        Get-ChildItem -LiteralPath $srcRoot -Force | Sort-Object Name | ForEach-Object {
+            $script:items += @{ Label = "$kind $($_.Name)"; Kind = $kind; Src = $_.FullName; Dst = (Join-Path $claudeDir "$dstRel\$($_.Name)"); Rel = "$dstRel\$($_.Name)" }
+        }
+    }
+    Add-Items 'claude\skills' 'skills' 'skill'
+    if ($Rules -or $Uninstall) { Add-Items 'claude\rules' 'rules' 'rule' }
+    if ($Agents -or $Uninstall) { Add-Items 'claude\agents' 'agents' 'agent'; Add-Items 'claude\rules-agents' 'rules' 'rule' }
+    if ($Skills -or $Uninstall) { Add-Items 'claude\extra-skills' 'skills' 'skill' }
 
     $targets = @(@{ Label = '~/.claude/CLAUDE.md'; Path = (Join-Path $claudeDir 'CLAUDE.md'); Src = (Join-Path $payload 'claude\CLAUDE.md'); Backup = 'CLAUDE.md' })
     if ($doCodex) {
@@ -213,6 +247,7 @@ try {
 
     Write-Output "== agent-workflow-pack $mode =="
     Write-Output "家目錄：$HomeDir"
+    if ($rulesImplied) { Write-Line '說明' '-Agents 會連 -Rules 一起裝（reviewer 要讀 code-review rule）' }
 
     # ----- 1. 預檢：任何一項不過就什麼都不寫 -----
     if (-not $PSBoundParameters.ContainsKey('HomeDir')) {
@@ -220,20 +255,27 @@ try {
         if ($doCodex -and $env:CODEX_HOME -and -not (Test-SamePath $env:CODEX_HOME (Join-Path $HomeDir '.codex'))) { Fail "設定了環境變數 CODEX_HOME=$($env:CODEX_HOME)，Codex 不讀 ~/.codex，請先和使用者確認要裝到哪裡" }
     }
 
-    $skillPlan = @{}
-    foreach ($name in $skillNames) {
-        $srcDir = Join-Path $payload "claude\skills\$name"
-        $dstDir = Join-Path $claudeDir "skills\$name"
-        if (-not (Test-Path -LiteralPath $dstDir)) {
-            if ($Uninstall) { $skillPlan[$name] = '略過' } else { $skillPlan[$name] = '新增' }
+    foreach ($it in $items) {
+        # 上層（例如 ~/.claude/rules）是一個檔案時，寫入會在執行到一半才失敗、留下半套安裝
+        $parent = Split-Path -Parent $it.Dst
+        if (-not $Uninstall -and (Test-Path -LiteralPath $parent -PathType Leaf)) { Fail "$($it.Label)：$parent 應該是資料夾，但現在是一個檔案，請手動處理"; continue }
+        if (-not (Test-Path -LiteralPath $it.Dst)) {
+            if ($Uninstall) { $it.Plan = '略過' } else { $it.Plan = '新增' }
             continue
         }
-        $same = Test-SameDir $srcDir $dstDir
-        if ($Uninstall) { if ($same) { $skillPlan[$name] = '移除' } else { $skillPlan[$name] = '保留' } }
-        else { if ($same) { $skillPlan[$name] = '相同' } else { $skillPlan[$name] = '取代' } }
-        if ($skillPlan[$name] -eq '取代' -or $skillPlan[$name] -eq '移除') {
-            Get-ChildItem -LiteralPath $dstDir -Recurse -File -Force | ForEach-Object {
-                if (-not (Test-Writable $_.FullName)) { Fail "skill $name 內的檔案無法寫入（唯讀或被其他程式開著）：$($_.FullName)" }
+        $srcIsFile = Test-Path -LiteralPath $it.Src -PathType Leaf
+        $dstIsFile = Test-Path -LiteralPath $it.Dst -PathType Leaf
+        if ($srcIsFile -ne $dstIsFile) {
+            # 移除時：類型不同就不可能是本包裝的，保留即可，不擋其他部分
+            if ($Uninstall) { $it.Plan = '保留'; continue }
+            Fail "$($it.Label)：目標已存在但類型不同（檔案／資料夾），請手動處理：$($it.Dst)"; continue
+        }
+        $same = Test-SameItem $it.Src $it.Dst
+        if ($Uninstall) { if ($same) { $it.Plan = '移除' } else { $it.Plan = '保留' } }
+        else { if ($same) { $it.Plan = '相同' } else { $it.Plan = '取代' } }
+        if ($it.Plan -eq '取代' -or $it.Plan -eq '移除') {
+            Get-ChildItem -LiteralPath $it.Dst -Recurse -File -Force | ForEach-Object {
+                if (-not (Test-Writable $_.FullName)) { Fail "$($it.Label) 無法寫入（唯讀或被其他程式開著）：$($_.FullName)" }
             }
         }
     }
@@ -260,12 +302,12 @@ try {
     if ($script:failed) { Write-Output "== 預檢未通過，沒有寫入任何檔案 =="; exit 1 }
 
     # ----- 2. 列出計畫 -----
-    foreach ($name in $skillNames) {
-        switch ($skillPlan[$name]) {
-            '取代' { Write-Line '取代' "skill $name（原本的會先備份）" }
-            '保留' { Write-Line '保留' "skill $name（內容和本包不同，可能是使用者自己的，不刪）" }
-            '略過' { Write-Line '略過' "skill $name 不存在" }
-            default { Write-Line $skillPlan[$name] "skill $name" }
+    foreach ($it in $items) {
+        switch ($it.Plan) {
+            '取代' { Write-Line '取代' "$($it.Label)（原本的會先備份）" }
+            '保留' { Write-Line '保留' "$($it.Label)（內容和本包不同，可能是使用者自己的，不刪）" }
+            '略過' { Write-Line '略過' "$($it.Label) 不存在" }
+            default { Write-Line $it.Plan $it.Label }
         }
     }
     foreach ($t in $targets) {
@@ -281,16 +323,14 @@ try {
     if ($DryRun) { Write-Output '== 預演結束，未寫入任何檔案 =='; exit 0 }
 
     # ----- 3. 執行 -----
-    foreach ($name in $skillNames) {
-        $srcDir = Join-Path $payload "claude\skills\$name"
-        $dstDir = Join-Path $claudeDir "skills\$name"
-        $act = $skillPlan[$name]
+    foreach ($it in $items) {
+        $act = $it.Plan
         if ($act -eq '取代' -or $act -eq '移除') {
-            Move-ToBackup $dstDir "skills\$name"
+            Move-ToBackup $it.Dst $it.Rel
         }
         if ($act -eq '新增' -or $act -eq '取代') {
-            New-Item -ItemType Directory -Path (Split-Path -Parent $dstDir) -Force | Out-Null
-            Copy-Item -LiteralPath $srcDir -Destination $dstDir -Recurse -Force
+            New-Item -ItemType Directory -Path (Split-Path -Parent $it.Dst) -Force | Out-Null
+            Copy-Item -LiteralPath $it.Src -Destination $it.Dst -Recurse -Force
         }
     }
     foreach ($t in $targets) {
@@ -301,13 +341,11 @@ try {
     }
 
     # ----- 4. 驗收 -----
-    foreach ($name in $skillNames) {
-        $srcDir = Join-Path $payload "claude\skills\$name"
-        $dstDir = Join-Path $claudeDir "skills\$name"
+    foreach ($it in $items) {
         if ($Uninstall) {
-            if ($skillPlan[$name] -eq '移除' -and (Test-Path -LiteralPath $dstDir)) { Fail "skill $name 仍存在" }
-        } elseif (Test-SameDir $srcDir $dstDir) { Write-Line '驗收' "skill $name 雜湊一致" }
-        else { Fail "skill $name 雜湊不一致" }
+            if ($it.Plan -eq '移除' -and (Test-Path -LiteralPath $it.Dst)) { Fail "$($it.Label) 仍存在" }
+        } elseif (Test-SameItem $it.Src $it.Dst) { Write-Line '驗收' "$($it.Label) 雜湊一致" }
+        else { Fail "$($it.Label) 雜湊不一致" }
     }
     foreach ($t in $targets) {
         if ($t.Plan.Action -eq '略過') { continue }
