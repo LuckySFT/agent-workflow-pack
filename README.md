@@ -11,7 +11,7 @@
 把下面這句貼給 Claude Code 或 Codex（在哪個目錄都可以）：
 
 ```
-請 clone https://github.com/foodsmart-mis/agent-workflow-pack ，讀裡面的 INSTALL.md，照步驟幫我安裝。
+請 clone https://github.com/LuckySFT/agent-workflow-pack ，讀裡面的 INSTALL.md，照步驟幫我安裝。
 ```
 
 agent 會先檢查環境、預演給你看要改哪些檔，你同意後才會寫入。你原本的 `CLAUDE.md`／`AGENTS.md` 不會被覆蓋。
